@@ -204,7 +204,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 
 <script>
 "use strict";
-const APP_VERSION = "2026-11-04.1"; // bump on every release — the update check compares this
+const APP_VERSION = "2026-12-18.1"; // bump on every release — the update check compares this
 const KEY = "strike-buckets-v1";
 const COLORS = ["#0a84ff", "#30d158", "#ff9f0a", "#bf5af2", "#ff375f", "#64d2ff", "#ffd60a", "#ac8e68"];
 
@@ -244,20 +244,23 @@ function parseMoney(str) {
   if (!/^\d*(\.\d{0,2})?$/.test(s) || s === "" || s === ".") return null;
   return Math.round(parseFloat(s) * 100);
 }
-/* Hide amounts: every balance, amount and sats figure renders as ••••. Always hidden when the app
-   opens or comes back; tap the eye to reveal. */
+/* Hide amounts: every balance, amount and sats figure renders as ••••. The eye toggles it and the
+   choice is remembered across app switches and launches (hidden until you first tap the eye). */
+const HIDE_KEY = "strike-buckets-hide";
 let hidden = true;
-try { localStorage.removeItem("strike-buckets-hide"); } catch (e) {} // old "remember my choice" setting, no longer used
+try { hidden = localStorage.getItem(HIDE_KEY) !== "0"; } catch (e) {}
 const MASK = "••••";
 const fmtRaw = c => (c < 0 ? "-" : "") + "$" + (Math.abs(c) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fmt = c => hidden ? "$" + MASK : fmtRaw(c);
 const num = n => hidden ? MASK : n.toLocaleString("en-US");
 
-/* Cash balances. With `asOf` (YYYY-MM-DD), only entries dated on or before that day count. */
-function balances(asOf) {
+/* Cash balances. With `asOf` (YYYY-MM-DD), only entries dated on or before that day count.
+   `skip` leaves out one entry by id (the one being edited). */
+function balances(asOf, skip) {
   const b = {}; state.buckets.forEach(x => b[x.id] = 0);
   for (const t of state.txns) {
     if (asOf && t.date > asOf) continue;
+    if (skip && t.id === skip) continue;
     if (t.type === "deposit" || t.type === "withdraw") { const p = partsOf(t), sign = t.type === "deposit" ? 1 : -1; for (const id in p) b[id] = (b[id] || 0) + sign * p[id]; }
     else if (t.type === "move") { b[t.from] = (b[t.from] || 0) - t.amount; b[t.to] = (b[t.to] || 0) + t.amount; }
     else if (t.type === "interest") for (const id in t.splits) b[id] = (b[id] || 0) + t.splits[id];
@@ -423,22 +426,24 @@ function close() { $("shade").classList.remove("open"); $("sheet").innerHTML = "
 $("shade").addEventListener("click", e => { if (e.target.id === "shade") close(); });
 document.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
 
-const bucketOpts = (sel, bal) => activeBuckets().map(b => '<option value="' + b.id + '"' + (b.id === sel ? " selected" : "") + '>' + esc(b.name) + (bal ? " — " + fmt(bal[b.id] || 0) : "") + '</option>').join("");
-const dateField = '<label>Date</label><input type="date" id="f-date" value="' + today() + '">';
-const noteField = '<label>Note (optional)</label><input id="f-note" maxlength="80" placeholder="e.g. paycheck, rent">';
+const bucketOpts = (sel, bal) => activeBuckets().concat(state.buckets.filter(b => b.archived && b.id === sel)).map(b => '<option value="' + b.id + '"' + (b.id === sel ? " selected" : "") + '>' + esc(b.name) + (bal ? " — " + fmt(bal[b.id] || 0) : "") + '</option>').join("");
+const dateField = (ed, label) => '<label>' + (label || "Date") + '</label><input type="date" id="f-date" value="' + (ed ? ed.date : today()) + '">';
+const noteField = ed => '<label>Note (optional)</label><input id="f-note" maxlength="80" placeholder="e.g. paycheck, rent" value="' + esc(ed && ed.note || "") + '">';
+const cents = c => c ? (c / 100).toFixed(2) : "";
 const btns = label => '<div class="btns"><button class="pill" data-act="close">Cancel</button><button class="pill primary" id="f-go">' + label + '</button></div>';
 const val = id => ($(id) || {}).value || "";
 
 /* One Strike deposit/withdrawal, split across any number of buckets. The bucket amounts must add
    up to exactly what Strike shows, and a withdrawal can't take more than a bucket holds. */
-function sheetSplit(kind) {
-  const dep = kind === "deposit", bal = balances(), list = activeBuckets();
-  open('<h3>' + (dep ? "Deposit" : "Withdraw") + '</h3><p class="hint">' + (dep ? "Enter the deposit Strike shows, then whose money it is." : "Enter the withdrawal Strike shows, then whose money it came out of.") + ' Split it across as many buckets as you need.</p>' +
-    '<label>Total ' + (dep ? "deposit" : "withdrawal") + ' in Strike</label><input id="f-amt" inputmode="decimal" placeholder="0.00">' +
+function sheetSplit(kind, ed) {
+  const dep = kind === "deposit", bal = balances(null, ed && ed.id), was = ed ? partsOf(ed) : {};
+  const list = activeBuckets().concat(state.buckets.filter(b => b.archived && was[b.id]));
+  open('<h3>' + (ed ? "Edit " : "") + (dep ? "Deposit" : "Withdraw" + (ed ? "al" : "")) + '</h3><p class="hint">' + (dep ? "Enter the deposit Strike shows, then whose money it is." : "Enter the withdrawal Strike shows, then whose money it came out of.") + ' Split it across as many buckets as you need.</p>' +
+    '<label>Total ' + (dep ? "deposit" : "withdrawal") + ' in Strike</label><input id="f-amt" inputmode="decimal" placeholder="0.00" value="' + cents(ed && ed.amount) + '">' +
     '<label>' + (dep ? "Into" : "From") + ' buckets</label><div class="splits">' + list.map(b =>
       '<div class="split-row" data-row="' + b.id + '"><div class="who"><b><span class="dot" style="background:' + b.color + '"></span>' + esc(b.name) + '</b><small>Has ' + fmt(bal[b.id] || 0) + '</small></div>' +
-      '<button class="pill" data-rest="' + b.id + '">Rest</button><input data-part="' + b.id + '" inputmode="decimal" placeholder="0.00"></div>').join("") + '</div>' +
-    '<div class="status" id="f-status"></div>' + dateField + noteField + btns(dep ? "Add deposit" : "Withdraw"), () => {
+      '<button class="pill" data-rest="' + b.id + '">Rest</button><input data-part="' + b.id + '" inputmode="decimal" placeholder="0.00" value="' + cents(was[b.id]) + '"></div>').join("") + '</div>' +
+    '<div class="status" id="f-status"></div>' + dateField(ed) + noteField(ed) + btns(ed ? "Save changes" : dep ? "Add deposit" : "Withdraw"), () => {
     const inputs = [...$("sheet").querySelectorAll("[data-part]")];
     const read = () => {
       const total = parseMoney(val("f-amt")), parts = {}, bad = [];
@@ -476,31 +481,31 @@ function sheetSplit(kind) {
     });
     upd();
     $("f-go").onclick = () => {
-      const r = read(), verb = dep ? "Add deposit" : "Withdraw";
+      const r = read(), verb = ed ? "Save changes" : dep ? "Add deposit" : "Withdraw";
       if (!r.total) return showError("Total isn't valid", "Nothing was saved. Do this: enter the amount Strike shows, like 100 or 100.50.");
       if (!r.sum) return showError("No bucket amounts entered", "Nothing was saved. Do this: type how much belongs to each bucket (or tap Rest on one bucket to give it the whole amount).");
       if (r.bad.length) return showError("Fix the flagged bucket", "Nothing was saved. " + r.bad.join("; ") + ". Do this: correct that amount, then tap " + verb + " again.");
       if (r.sum !== r.total) return showError(r.sum > r.total ? "Buckets add up to " + fmt(r.sum - r.total) + " too much" : fmt(r.total - r.sum) + " isn't assigned to a bucket",
         "Nothing was saved. The buckets must add up to exactly " + fmt(r.total) + ". Do this: adjust the bucket amounts (or tap Rest on one), then tap " + verb + " again.");
-      addTxn({ type: kind, amount: r.total, parts: r.parts });
-      toast((dep ? "Added " : "Took ") + fmt(r.total) + (dep ? " to " : " from ") + Object.keys(r.parts).map(bucketName).join(", "));
+      if (!addTxn({ type: kind, amount: r.total, parts: r.parts }, ed)) return;
+      if (!ed) toast((dep ? "Added " : "Took ") + fmt(r.total) + (dep ? " to " : " from ") + Object.keys(r.parts).map(bucketName).join(", "));
     };
   });
 }
 
-function sheetMove() {
-  const bal = balances(), list = activeBuckets();
-  if (list.length < 2) return showError("Need two buckets to move money", "Do this: tap Buckets… at the bottom and add a second bucket, then try Move again.");
-  open('<h3>Move between buckets</h3><p class="hint">Reassign money inside Strike. Your Strike balance doesn\'t change.</p>' +
-    '<label>Amount</label><input id="f-amt" inputmode="decimal" placeholder="0.00">' +
-    '<label>From</label><select id="f-from">' + bucketOpts(list[0].id, bal) + '</select>' +
-    '<label>To</label><select id="f-to">' + bucketOpts(list[1].id, bal) + '</select>' + dateField + noteField + btns("Move"), () => {
+function sheetMove(ed) {
+  const bal = balances(null, ed && ed.id), list = activeBuckets();
+  if (!ed && list.length < 2) return showError("Need two buckets to move money", "Do this: tap Buckets… at the bottom and add a second bucket, then try Move again.");
+  open('<h3>' + (ed ? "Edit move" : "Move between buckets") + '</h3><p class="hint">Reassign money inside Strike. Your Strike balance doesn\'t change.</p>' +
+    '<label>Amount</label><input id="f-amt" inputmode="decimal" placeholder="0.00" value="' + cents(ed && ed.amount) + '">' +
+    '<label>From</label><select id="f-from">' + bucketOpts(ed ? ed.from : list[0].id, bal) + '</select>' +
+    '<label>To</label><select id="f-to">' + bucketOpts(ed ? ed.to : list[1].id, bal) + '</select>' + dateField(ed) + noteField(ed) + btns(ed ? "Save changes" : "Move"), () => {
     $("f-go").onclick = () => {
       const a = parseMoney(val("f-amt")), from = val("f-from"), to = val("f-to");
-      if (!a) return showError("Amount isn't valid", "Nothing was saved. Do this: enter a dollar amount like 250 or 250.75, then tap Move again.");
+      if (!a) return showError("Amount isn't valid", "Nothing was saved. Do this: enter a dollar amount like 250 or 250.75, then tap " + (ed ? "Save changes" : "Move") + " again.");
       if (from === to) return showError("From and To are the same bucket", "Nothing was saved. Do this: pick two different buckets.");
       if (a > (bal[from] || 0)) return showError(bucketName(from) + " only has " + fmt(bal[from] || 0), "Nothing was saved. Do this: lower the amount to " + fmt(bal[from] || 0) + " or less.");
-      addTxn({ type: "move", amount: a, from, to }); toast("Moved " + fmt(a) + " to " + bucketName(to));
+      if (addTxn({ type: "move", amount: a, from, to }, ed) && !ed) toast("Moved " + fmt(a) + " to " + bucketName(to));
     };
   });
 }
@@ -516,16 +521,16 @@ function btcSplit(sats, usd, start, end) {
   return { avg, days, pct, splits: sats ? splitProRata(sats, avg) : null, usdSplits: usd ? splitProRata(usd, avg) : null };
 }
 
-function sheetBtcInterest() {
-  const [ps, pe] = prevMonth(today());
-  open('<h3>BTC interest</h3><p class="hint">Strike pays monthly in bitcoin. Each bucket gets its share of the average daily cash balance over the interest period.</p>' +
-    '<label>Amount received (sats, or BTC with a decimal)</label><input id="f-sats" inputmode="decimal" placeholder="12345  or  0.00012345">' +
+function sheetBtcInterest(ed) {
+  const [ps, pe] = ed ? [ed.start, ed.end] : prevMonth(today());
+  open('<h3>' + (ed ? "Edit BTC interest" : "BTC interest") + '</h3><p class="hint">Strike pays monthly in bitcoin. Each bucket gets its share of the average daily cash balance over the interest period.</p>' +
+    '<label>Amount received (sats, or BTC with a decimal)</label><input id="f-sats" inputmode="decimal" placeholder="12345  or  0.00012345" value="' + (ed ? ed.sats : "") + '">' +
     '<div class="sub" id="f-conv" style="margin-top:4px"></div>' +
-    '<label>Dollar value when received (optional, for taxes)</label><input id="f-usd" inputmode="decimal" placeholder="0.00">' +
+    '<label>Dollar value when received (optional, for taxes)</label><input id="f-usd" inputmode="decimal" placeholder="0.00" value="' + cents(ed && ed.usd) + '">' +
     '<div class="two"><div><label>Interest period from</label><input type="date" id="f-start" value="' + ps + '"></div>' +
     '<div><label>to</label><input type="date" id="f-end" value="' + pe + '"></div></div>' +
     '<div id="f-prev"></div>' +
-    '<label>Date received</label><input type="date" id="f-date" value="' + today() + '">' + noteField + btns("Add BTC interest"), () => {
+    dateField(ed, "Date received") + noteField(ed) + btns(ed ? "Save changes" : "Add BTC interest"), () => {
     const upd = () => {
       const sats = parseSats(val("f-sats")), usd = parseMoney(val("f-usd")), st = val("f-start"), en = val("f-end");
       $("f-conv").textContent = sats ? (val("f-sats").includes(".") ? "= " + fmtSats(sats) : "= " + fmtBtc(sats)) : "";
@@ -549,7 +554,7 @@ function sheetBtcInterest() {
       if (!r) return showError("No bucket held cash in that period", "Nothing was saved. Do this: check the period dates, or delete and re-add your starting deposits with the date the money actually arrived.");
       const t = { type: "btcInterest", sats, start: st, end: en, pct: r.pct, splits: r.splits };
       if (usd) { t.usd = usd; t.usdSplits = r.usdSplits; }
-      addTxn(t); toast("Split " + fmtSats(sats) + " across " + Object.keys(r.splits).length + " buckets");
+      if (addTxn(t, ed) && !ed) toast("Split " + fmtSats(sats) + " across " + Object.keys(r.splits).length + " buckets");
     };
   });
 }
@@ -696,9 +701,11 @@ function sheetEntry(tid, from) {
 
   open('<h3>' + title + '</h3><p class="hint">' + hint + (me ? ' · showing ' + esc(bucketName(me)) : "") + '</p>' +
     (tiles ? '<div class="tiles">' + tiles + '</div>' : "") + (live ? '<div class="pricenote" id="e-price"></div>' : "") + body +
-    '<div class="btns">' + (from ? '<button class="pill" id="e-back">‹ Back</button>' : "") + '<button class="pill' + (from ? "" : " primary") + '" data-act="close">Close</button></div>', () => {
+    '<div class="btns">' + (from ? '<button class="pill" id="e-back">‹ Back</button>' : "") + (t.type === "interest" ? "" : '<button class="pill" id="e-edit">Edit</button>') +
+    '<button class="pill primary" data-act="close">Close</button></div>', () => {
     rebuildSheet = () => sheetEntry(tid, from);
     if (from) $("e-back").onclick = () => sheetBucket(from);
+    if ($("e-edit")) $("e-edit").onclick = () => t.type === "move" ? sheetMove(t) : t.type === "btcInterest" ? sheetBtcInterest(t) : sheetSplit(t.type, t);
     if (!live) return;
     btcPrice().then(p => {
       const el = $("e-now"); if (!el) return; // sheet closed meanwhile
@@ -769,10 +776,41 @@ function sheetManage() {
   });
 }
 
-function addTxn(t) {
-  t.id = uid(); t.created = new Date().toISOString(); t.date = val("f-date") || today();
+/* Saves a new entry, or with `ed` replaces that entry in place (same id). An edit that would leave
+   a bucket below $0 is refused with nothing changed. Returns true when saved. */
+function addTxn(t, ed) {
+  t.date = val("f-date") || today();
   const note = val("f-note").trim(); if (note) t.note = note;
-  state.txns.push(t); save(); close(); render();
+  if (!ed) { t.id = uid(); t.created = new Date().toISOString(); state.txns.push(t); }
+  else {
+    t.id = ed.id; t.created = ed.created; t.edited = new Date().toISOString();
+    const before = state.txns, i = before.findIndex(x => x.id === ed.id);
+    state.txns = before.slice(); state.txns[i] = t;
+    const neg = Object.entries(balances()).find(([, c]) => c < 0);
+    if (neg) {
+      state.txns = before;
+      showError("That change would overdraw " + bucketName(neg[0]),
+        "Nothing was saved. Later entries spend that money, so " + bucketName(neg[0]) + " would drop below $0. Do this: fix or delete the later withdrawal or move first, then edit this one again.");
+      return false;
+    }
+  }
+  const n = t.type === "btcInterest" ? 0 : resplitBtc(ed && ed.date < t.date ? ed.date : t.date, t.id);
+  save(); close(); render();
+  if (ed) toast("Saved changes" + (n ? " · re-split " + n + " BTC interest " + (n > 1 ? "payments" : "payment") : ""));
+  return true;
+}
+/* A cash entry dated on or before an interest period's last day changes that period's average
+   balances, so recompute the split of every BTC interest payment it touches. Returns how many changed. */
+function resplitBtc(from) {
+  let n = 0;
+  state.txns.forEach((t, i) => {
+    if (t.type !== "btcInterest" || t.end < from) return;
+    const r = btcSplit(t.sats, t.usd || null, t.start, t.end); if (!r) return;
+    const u = Object.assign({}, t, { pct: r.pct, splits: r.splits });
+    if (t.usd) u.usdSplits = r.usdSplits;
+    if (JSON.stringify(u.splits) !== JSON.stringify(t.splits) || JSON.stringify(u.usdSplits) !== JSON.stringify(t.usdSplits)) { state.txns[i] = u; n++; }
+  });
+  return n;
 }
 
 /* ---------- backup ---------- */
@@ -819,7 +857,9 @@ document.addEventListener("click", e => {
       return showError("Can't delete that deposit yet", "Later entries spend that money, so " + bucketName(short[0]) + " would go negative. Nothing changed. Do this: delete the later withdrawal or move first.");
     if (t.type === "move" && (bal[t.to] || 0) - t.amount < 0)
       return showError("Can't delete that move yet", "Later entries spend that money, so " + bucketName(t.to) + " would go negative. Nothing changed. Do this: delete the later entry first.");
-    state.txns = state.txns.filter(x => x.id !== t.id); save(); render(); toast("Entry deleted");
+    state.txns = state.txns.filter(x => x.id !== t.id);
+    const n = t.type === "btcInterest" ? 0 : resplitBtc(t.date);
+    save(); render(); toast("Entry deleted" + (n ? " · re-split " + n + " BTC interest " + (n > 1 ? "payments" : "payment") : ""));
     return;
   }
   const en = e.target.closest("[data-entry]");
@@ -897,12 +937,10 @@ function paintEye() { const b = $("eye"); b.innerHTML = hidden ? EYE_SHUT : EYE_
 function setHidden(h) {
   if (hidden === h) return;
   hidden = h; paintEye(); render();
+  try { localStorage.setItem(HIDE_KEY, h ? "1" : "0"); } catch (e) {}
   if (rebuildSheet) rebuildSheet(); // forms stay open as-is so nothing typed is lost
 }
 $("eye").onclick = () => setHidden(!hidden);
-// Leaving the app (home, app switcher, lock) hides amounts again for next time.
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") setHidden(true); });
-window.addEventListener("pagehide", () => setHidden(true));
 
 paintEye();
 
