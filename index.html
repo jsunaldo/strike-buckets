@@ -148,6 +148,8 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .status.ok { color: var(--pos); } .status.bad { color: var(--neg); }
 .manage-row input { flex: 1; }
 .manage-row .pill { padding: 9px 12px; font-size: 14px; }
+.manage-row input { min-width: 0; }
+.manage-row .pill.sq { flex: none; width: 40px; height: 40px; padding: 0; }
 /* toast */
 .toast { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 20px); transform: translateX(-50%); max-width: min(520px, calc(100% - 32px));
   background: var(--ink); color: var(--bg); border-radius: 14px; padding: 12px 16px; font-size: 14px; z-index: 20; display: none; box-shadow: 0 8px 30px rgba(0,0,0,.25); }
@@ -205,7 +207,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 
 <script>
 "use strict";
-const APP_VERSION = "2026-12-24.1"; // bump on every release — the update check compares this
+const APP_VERSION = "2026-12-24.2"; // bump on every release — the update check compares this
 const KEY = "strike-buckets-v1";
 const COLORS = ["#0a84ff", "#30d158", "#ff9f0a", "#bf5af2", "#ff375f", "#64d2ff", "#ffd60a", "#ac8e68"];
 
@@ -758,9 +760,12 @@ function sheetMismatch(total, record) {
 
 function sheetManage() {
   const bal = balances();
-  const rows = activeBuckets().map(b => '<div class="manage-row"><span class="dot" style="background:' + b.color + '"></span>' +
-    '<input data-ren="' + b.id + '" value="' + esc(b.name) + '" maxlength="40"><button class="pill danger" data-rm="' + b.id + '">Remove</button></div>').join("");
-  open('<h3>Buckets</h3><p class="hint">Who owns what slice of the balance — e.g. My Savings, Partner Savings, Joint Checking.</p>' +
+  const rows = activeBuckets().map((b, i, all) => '<div class="manage-row"><span class="dot" style="background:' + b.color + '"></span>' +
+    '<input data-ren="' + b.id + '" value="' + esc(b.name) + '" maxlength="40" aria-label="Bucket name">' +
+    '<button class="pill sq" data-mv="' + b.id + '" data-dir="-1" aria-label="Move ' + esc(b.name) + ' up"' + (i ? "" : " disabled") + '>↑</button>' +
+    '<button class="pill sq" data-mv="' + b.id + '" data-dir="1" aria-label="Move ' + esc(b.name) + ' down"' + (i < all.length - 1 ? "" : " disabled") + '>↓</button>' +
+    '<button class="pill sq danger" data-rm="' + b.id + '" aria-label="Remove ' + esc(b.name) + '">✕</button></div>').join("");
+  open('<h3>Buckets</h3><p class="hint">Who owns what slice of the balance — e.g. My Savings, Partner Savings, Joint Checking. Use the arrows to change the order.</p>' +
     (rows || "") + '<label>New bucket</label><div class="manage-row"><input id="f-new" maxlength="40" placeholder="Bucket name"><button class="pill primary" id="f-add">Add</button></div>' +
     '<div class="btns"><button class="pill" data-act="close">Done</button></div>', () => {
     const add = () => {
@@ -776,6 +781,12 @@ function sheetManage() {
       const name = inp.value.trim(), b = state.buckets.find(x => x.id === inp.dataset.ren);
       if (!name) { inp.value = b.name; return showError("Bucket needs a name", "The old name was kept. Do this: type a new name instead of clearing it."); }
       b.name = name; save(); render();
+    });
+    $("sheet").querySelectorAll("[data-mv]").forEach(btn => btn.onclick = () => {
+      const act = activeBuckets(), i = act.findIndex(b => b.id === btn.dataset.mv), other = act[i + +btn.dataset.dir]; if (!other) return;
+      const all = state.buckets, x = all.indexOf(act[i]), y = all.indexOf(other); // archived buckets in between keep their place
+      [all[x], all[y]] = [all[y], all[x]];
+      const top = $("sheet").scrollTop; save(); render(); sheetManage(); $("sheet").scrollTop = top;
     });
     $("sheet").querySelectorAll("[data-rm]").forEach(btn => btn.onclick = () => {
       const id = btn.dataset.rm, v = bal[id] || 0;
