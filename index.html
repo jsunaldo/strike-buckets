@@ -127,6 +127,7 @@ input[type=date] { -webkit-appearance: none; appearance: none; display: block; m
 input[type=date]::-webkit-date-and-time-value { text-align: left; }
 input, select { width: 100%; font: inherit; font-size: 17px; color: var(--ink); background: var(--field); border: 1px solid var(--line); border-radius: 12px; padding: 11px 12px; }
 input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.ask { font-size: 40px; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; text-align: center; padding: 12px 0; overflow-wrap: anywhere; }
 .btns { display: flex; gap: 8px; margin-top: 20px; }
 .btns .pill { flex: 1; }
 .preview { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 4px 12px; margin-top: 14px; font-size: 14px; }
@@ -204,7 +205,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 
 <script>
 "use strict";
-const APP_VERSION = "2026-12-18.1"; // bump on every release — the update check compares this
+const APP_VERSION = "2026-12-24.1"; // bump on every release — the update check compares this
 const KEY = "strike-buckets-v1";
 const COLORS = ["#0a84ff", "#30d158", "#ff9f0a", "#bf5af2", "#ff375f", "#64d2ff", "#ffd60a", "#ac8e68"];
 
@@ -332,6 +333,7 @@ function render() {
   const r = state.lastRecon, rec = $("recon");
   rec.classList.remove("warn");
   if (!r) rec.textContent = "Not reconciled yet — tap Reconcile with your Strike balance";
+  else if (r.actual === null) { rec.classList.add("warn"); rec.textContent = "Doesn't match Strike as of " + r.date; } // answered No, no amount given
   else if (r.actual === total) rec.textContent = "Matches Strike as of " + r.date;
   else { rec.classList.add("warn"); rec.textContent = "Off from Strike by " + fmt(total - r.actual) + " (Strike said " + fmt(r.actual) + " on " + r.date + ")"; }
 
@@ -435,11 +437,11 @@ const val = id => ($(id) || {}).value || "";
 
 /* One Strike deposit/withdrawal, split across any number of buckets. The bucket amounts must add
    up to exactly what Strike shows, and a withdrawal can't take more than a bucket holds. */
-function sheetSplit(kind, ed) {
+function sheetSplit(kind, ed, amount) { // `amount` prefills the total on a new entry
   const dep = kind === "deposit", bal = balances(null, ed && ed.id), was = ed ? partsOf(ed) : {};
   const list = activeBuckets().concat(state.buckets.filter(b => b.archived && was[b.id]));
   open('<h3>' + (ed ? "Edit " : "") + (dep ? "Deposit" : "Withdraw" + (ed ? "al" : "")) + '</h3><p class="hint">' + (dep ? "Enter the deposit Strike shows, then whose money it is." : "Enter the withdrawal Strike shows, then whose money it came out of.") + ' Split it across as many buckets as you need.</p>' +
-    '<label>Total ' + (dep ? "deposit" : "withdrawal") + ' in Strike</label><input id="f-amt" inputmode="decimal" placeholder="0.00" value="' + cents(ed && ed.amount) + '">' +
+    '<label>Total ' + (dep ? "deposit" : "withdrawal") + ' in Strike</label><input id="f-amt" inputmode="decimal" placeholder="0.00" value="' + cents(ed ? ed.amount : amount) + '">' +
     '<label>' + (dep ? "Into" : "From") + ' buckets</label><div class="splits">' + list.map(b =>
       '<div class="split-row" data-row="' + b.id + '"><div class="who"><b><span class="dot" style="background:' + b.color + '"></span>' + esc(b.name) + '</b><small>Has ' + fmt(bal[b.id] || 0) + '</small></div>' +
       '<button class="pill" data-rest="' + b.id + '">Rest</button><input data-part="' + b.id + '" inputmode="decimal" placeholder="0.00" value="' + cents(was[b.id]) + '"></div>').join("") + '</div>' +
@@ -722,24 +724,35 @@ function sheetEntry(tid, from) {
   });
 }
 
+/* Yes/no check against Strike. The total is shown even when amounts are hidden: comparing it is the
+   whole point. A No is saved right away; Strike's number is optional and shows how far off we are. */
 function sheetReconcile() {
+  if (!activeBuckets().length) return showError("Add a bucket first", "There's nothing to compare with Strike yet. Do this: tap Add your first bucket, log what's in it with Deposit, then Reconcile.");
   const total = totalOf(balances());
-  open('<h3>Reconcile</h3><p class="hint">Enter the cash balance the Strike app shows right now. Tracked here: <b>' + fmt(total) + '</b></p>' +
-    '<label>Strike cash balance</label><input id="f-amt" inputmode="decimal" placeholder="0.00">' +
-    '<div id="f-res"></div>' + btns("Check"), () => {
-    const check = () => {
-      const a = parseMoney(val("f-amt"));
-      if (a === null) return showError("Amount isn't valid", "Nothing was saved. Do this: type the balance from the Strike app, like 12500.42.");
-      state.lastRecon = { actual: a, date: today() }; save(); render();
-      const d = a - total, res = $("f-res");
-      if (d === 0) { res.innerHTML = '<div class="preview"><div class="r"><span>All accounted for. Every dollar has an owner.</span></div></div>'; $("f-go").textContent = "Done"; $("f-go").onclick = close; }
-      else if (d > 0) {
-        res.innerHTML = '<div class="preview"><div class="r"><span>Strike has <b>' + fmt(d) + '</b> more than tracked.</span></div><div class="r"><span>Probably a deposit that isn\'t logged yet. Log it with Deposit into the right buckets. (BTC interest doesn\'t land in cash, so it never shows up here.)</span></div></div>';
-      } else {
-        res.innerHTML = '<div class="preview"><div class="r"><span>Strike has <b>' + fmt(-d) + '</b> less than tracked.</span></div><div class="r"><span>Probably a withdrawal or BTC buy that isn\'t logged. Log it with Withdraw from the right buckets.</span></div></div>';
-      }
+  const record = a => { state.lastRecon = { actual: a, date: today() }; save(); render(); };
+  open('<h3>Does Strike show this?</h3><p class="hint">Cash balance tracked here</p><div class="ask">' + fmtRaw(total) + '</div>' +
+    '<div class="btns"><button class="pill" id="f-no">No</button><button class="pill primary" id="f-yes">Yes</button></div>', () => {
+    $("f-yes").onclick = () => { record(total); close(); toast("Reconciled ✓"); };
+    $("f-no").onclick = () => { record(null); sheetMismatch(total, record); };
+  });
+}
+function sheetMismatch(total, record) {
+  open('<h3>Doesn\'t match</h3><p class="hint">Tracked here: <b>' + fmtRaw(total) + '</b>. Add what Strike shows to see how far off it is, or just tap Done.</p>' +
+    '<label>Strike cash balance (optional)</label><input id="f-amt" inputmode="decimal" placeholder="0.00"><div class="status" id="f-status"></div>' +
+    '<div class="btns"><button class="pill" id="f-log" hidden></button><button class="pill primary" id="f-go">Done</button></div>', () => {
+    const gap = () => { const a = parseMoney(val("f-amt")); return a === null ? null : a - total; };
+    $("f-amt").oninput = () => {
+      const d = gap();
+      $("f-status").textContent = d === null ? "" : d ? "Off by " + fmtRaw(Math.abs(d)) + " — Strike has " + (d > 0 ? "more" : "less") : "✓ That matches";
+      $("f-log").hidden = !d; $("f-log").textContent = d > 0 ? "Log deposit" : "Log withdrawal";
     };
-    $("f-go").onclick = check;
+    $("f-log").onclick = () => { const d = gap(); if (!d) return; record(total + d); sheetSplit(d > 0 ? "deposit" : "withdraw", null, Math.abs(d)); };
+    $("f-go").onclick = () => {
+      const d = gap();
+      if (val("f-amt").trim() && d === null) return showError("Amount isn't valid", "The No is saved, but not the amount. Do this: type the balance from the Strike app, like 12500.42, or clear the box and tap Done.");
+      if (d !== null) record(total + d);
+      close(); if (d === 0) toast("Reconciled ✓");
+    };
   });
 }
 
